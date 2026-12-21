@@ -1,0 +1,12 @@
+From: PayPal Security <security@paypa1-verify.xyz>
+Reply-To: support@fast-help.ru
+Subject: URGENT: Your account has been suspended!
+Attachment: invoice_details.pdf.exe
+
+Dear Customer,
+We detected unauthorized login and unusual activity on your account.
+Action required within 24 hours! Please verify your account immediately:
+http://198.51.100.42/paypal/login
+Or check your receipt here: https://bit.ly/verify-now
+
+Click below to confirm your password and restore access.

@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Email Phishing Detector</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --high: #ef4444;
+      --medium: #f59e0b;
+      --low: #22c55e;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 24px; }
+    .container { max-width: 960px; margin: 0 auto; }
+    header {
+      display: flex; justify-content: space-between; align-items: center;
+      flex-wrap: wrap; gap: 12px; margin-bottom: 24px;
+    }
+    h1 { margin: 0; font-size: 1.6rem; }
+    .status-pill {
+      background: var(--card); border: 1px solid var(--border);
+      padding: 6px 12px; border-radius: 999px; font-size: 0.85rem; color: var(--muted);
+    }
+    .status-pill strong { color: var(--low); }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 12px; padding: 20px; margin-bottom: 20px;
+    }
+    label { display: block; margin-bottom: 6px; font-weight: 600; font-size: 0.9rem; }
+    input[type="file"], textarea {
+      width: 100%; background: #0f172a; color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+      margin-bottom: 14px; font-size: 0.9rem;
+    }
+    textarea { min-height: 130px; font-family: ui-monospace, monospace; resize: vertical; }
+    button {
+      background: var(--accent); color: #0f172a; border: none;
+      padding: 10px 20px; border-radius: 8px; font-weight: 700; cursor: pointer;
+    }
+    button:hover { opacity: 0.9; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .badge {
+      display: inline-block; padding: 4px 10px; border-radius: 6px;
+      font-weight: 700; font-size: 0.8rem; color: #0f172a;
+    }
+    .badge-High { background: var(--high); color: #fff; }
+    .badge-Medium { background: var(--medium); }
+    .badge-Low { background: var(--low); }
+    .indicator {
+      border-left: 4px solid var(--border); padding: 8px 12px;
+      margin: 8px 0; background: #0f172a; border-radius: 0 8px 8px 0;
+    }
+    .indicator-High { border-left-color: var(--high); }
+    .indicator-Medium { border-left-color: var(--medium); }
+    .indicator-Low { border-left-color: var(--low); }
+    .meta { color: var(--muted); font-size: 0.85rem; margin: 4px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    .error-msg { color: var(--high); margin-top: 10px; font-weight: 600; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Email Phishing Detector</h1>
+      <div class="status-pill" id="serverStatus">Checking server health...</div>
+    </header>
+
+    <section class="card">
+      <form id="scanForm">
+        <label for="emailFile">Upload Email File (.txt / .eml)</label>
+        <input type="file" id="emailFile" accept=".txt,.eml" />
+
+        <label for="emailText">Or Paste Raw Email Content</label>
+        <textarea id="emailText" placeholder="From: security@example.com&#10;Subject: ..."></textarea>
+
+        <button type="submit" id="scanBtn">Scan Email</button>
+        <div id="errorBox" class="error-msg hidden"></div>
+      </form>
+    </section>
+
+    <section class="card hidden" id="resultCard">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+        <h2 style="margin:0;">Scan Result</h2>
+        <span id="resultBadge" class="badge"></span>
+      </div>
+      <p id="resultSummary" style="font-weight:600; margin:12px 0 8px;"></p>
+      <div class="meta" id="resultMeta"></div>
+      <div id="indicatorsList" style="margin-top:14px;"></div>
+    </section>
+
+    <section class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <h2 style="margin:0;">Scan History</h2>
+        <button type="button" onclick="loadHistory()" style="padding:6px 12px; font-size:0.8rem;">Refresh</button>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Time (UTC)</th>
+              <th>Source</th>
+              <th>File</th>
+              <th>Score</th>
+              <th>Risk</th>
+              <th>Served By</th>
+            </tr>
+          </thead>
+          <tbody id="historyBody">
+            <tr><td colspan="7" class="meta">Loading history...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    function escapeHtml(str) {
+      return String(str)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;");
+    }
+
+    async function loadHealth() {
+      const el = document.getElementById("serverStatus");
+      try {
+        const res = await fetch("/health");
+        const data = await res.json();
+        el.innerHTML = `Status: <strong>${escapeHtml(data.status)}</strong> | DB: ${escapeHtml(data.database)} | Host: ${escapeHtml(data.host)}`;
+      } catch {
+        el.innerHTML = `Status: <strong style="color:#ef4444">unreachable</strong>`;
+      }
+    }
+
+    async function loadHistory() {
+      const tbody = document.getElementById("historyBody");
+      try {
+        const res = await fetch("/api/history?limit=15");
+        const data = await res.json();
+        if (!data.items.length) {
+          tbody.innerHTML = `<tr><td colspan="7" class="meta">No scans recorded yet.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = data.items.map(item => `
+          <tr>
+            <td>#${item.id}</td>
+            <td>${escapeHtml((item.created_at || "").slice(0, 19).replace("T", " "))}</td>
+            <td>${escapeHtml(item.source)}</td>
+            <td>${escapeHtml(item.filename)}</td>
+            <td>${item.risk_score}/100</td>
+            <td><span class="badge badge-${escapeHtml(item.risk_level)}">${escapeHtml(item.risk_level)}</span></td>
+            <td>${escapeHtml(item.handled_by)}</td>
+          </tr>
+        `).join("");
+      } catch {
+        tbody.innerHTML = `<tr><td colspan="7" class="error-msg">Failed to load history.</td></tr>`;
+      }
+    }
+
+    function renderResult(data) {
+      const card = document.getElementById("resultCard");
+      const badge = document.getElementById("resultBadge");
+      badge.className = `badge badge-${data.risk_level}`;
+      badge.textContent = `${data.risk_level.toUpperCase()} RISK (${data.risk_score}/100)`;
+
+      document.getElementById("resultSummary").textContent = data.summary;
+      document.getElementById("resultMeta").textContent =
+        `From: ${data.sender} | Subject: ${data.subject} | File: ${data.filename} | Handled by: ${data.handled_by}`;
+
+      const list = document.getElementById("indicatorsList");
+      if (!data.indicators.length) {
+        list.innerHTML = `<div class="meta">No suspicious indicators detected.</div>`;
+      } else {
+        list.innerHTML = data.indicators.map(ind => `
+          <div class="indicator indicator-${escapeHtml(ind.severity)}">
+            <strong>[${escapeHtml(ind.severity)}] ${escapeHtml(ind.category)} (+${ind.points} pts)</strong>
+            <div class="meta">${escapeHtml(ind.description)}</div>
+          </div>
+        `).join("");
+      }
+      card.classList.remove("hidden");
+    }
+
+    document.getElementById("scanForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("scanBtn");
+      const errBox = document.getElementById("errorBox");
+      errBox.classList.add("hidden");
+
+      const formData = new FormData();
+      const fileInput = document.getElementById("emailFile");
+      const textInput = document.getElementById("emailText");
+      if (fileInput.files.length > 0) {
+        formData.append("file", fileInput.files[0]);
+      }
+      if (textInput.value.trim()) {
+        formData.append("email_text", textInput.value);
+      }
+
+      btn.disabled = true;
+      btn.textContent = "Scanning...";
+      try {
+        const res = await fetch("/api/scan", { method: "POST", body: formData });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.detail || "Scan failed");
+        }
+        renderResult(data);
+        fileInput.value = "";
+        await loadHistory();
+        await loadHealth();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove("hidden");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Scan Email";
+      }
+    });
+
+    loadHealth();
+    loadHistory();
+  </script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+From: Cloud Monitoring Team <team@upwind.io>
+Subject: Weekly Infrastructure Sync
+Attachment: meeting_agenda.pdf
+
+Hi Tal,
+Here is the agenda for our weekly review of AWS metrics and dashboards.
+You can review the documentation beforehand at https://www.upwind.io/docs
+
+Best regards,
+Monitoring Team
