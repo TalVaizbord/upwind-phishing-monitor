@@ -3,3 +3,4 @@ uvicorn
 sqlalchemy
 psycopg[binary]
 python-multipart
+redis>=5.0.0

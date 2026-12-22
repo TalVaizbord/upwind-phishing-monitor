@@ -11,6 +11,14 @@ from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 
+from app.cache import (
+    check_cache_connection,
+    get_cached_history,
+    get_cached_report,
+    invalidate_history_cache,
+    set_cached_history,
+    set_cached_report,
+)
 from app.database import check_db_connection, get_scan_history, init_db, save_scan
 from app.detector import analyze_email
 
@@ -73,7 +81,7 @@ async def lifespan(_app: FastAPI):
     logger.info("Application shutting down", extra={"extra_data": {"event": "shutdown"}})
 
 
-app = FastAPI(title="Email Phishing Detector", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Email Phishing Detector", version="1.1.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -108,8 +116,8 @@ async def request_logging_middleware(request: Request, call_next):
 @app.get("/", include_in_schema=False)
 def serve_ui():
     return FileResponse(STATIC_DIR / "index.html")
-    
-    
+
+
 @app.get("/favicon.ico", include_in_schema=False)
 def favicon():
     return Response(status_code=204)
@@ -118,9 +126,11 @@ def favicon():
 @app.get("/health")
 def health_check():
     db_ok = check_db_connection()
+    cache_status = check_cache_connection()
     payload = {
         "status": "healthy" if db_ok else "unhealthy",
         "database": "connected" if db_ok else "disconnected",
+        "cache": cache_status,
         "host": HOSTNAME,
     }
     if not db_ok:
@@ -154,8 +164,17 @@ async def scan_email(
     if not raw_content:
         raise HTTPException(status_code=400, detail="Email content is empty.")
 
-    report = analyze_email(raw_content)
+    cached_report = get_cached_report(raw_content)
+    if cached_report is not None:
+        report = cached_report
+        cache_hit = True
+    else:
+        report = analyze_email(raw_content)
+        set_cached_report(raw_content, report)
+        cache_hit = False
+
     saved = save_scan(report, filename=filename, source="web")
+    invalidate_history_cache()
 
     logger.info(
         "Email scan completed",
@@ -168,13 +187,20 @@ async def scan_email(
                 "risk_level": saved["risk_level"],
                 "is_phishing": saved["is_phishing"],
                 "indicator_count": len(saved["indicators"]),
+                "cache_hit": cache_hit,
             }
         },
     )
-    return saved
+    return {**saved, "cache_hit": cache_hit}
 
 
 @app.get("/api/history")
 def list_history(limit: int = 20):
     safe_limit = max(1, min(limit, 100))
-    return {"host": HOSTNAME, "items": get_scan_history(limit=safe_limit)}
+    cached_items = get_cached_history(safe_limit)
+    if cached_items is not None:
+        return {"host": HOSTNAME, "cache_hit": True, "items": cached_items}
+
+    items = get_scan_history(limit=safe_limit)
+    set_cached_history(safe_limit, items)
+    return {"host": HOSTNAME, "cache_hit": False, "items": items}
