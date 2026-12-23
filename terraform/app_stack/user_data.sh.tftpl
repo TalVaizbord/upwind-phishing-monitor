@@ -1,0 +1,95 @@
+#!/bin/bash
+set -euxo pipefail
+
+exec > >(tee /var/log/user-data.log | logger -t user-data -s 2>/dev/console) 2>&1
+
+# 1. Install system packages (Python 3.11, Git, CloudWatch Agent)
+dnf update -y
+dnf install -y git python3.11 python3.11-pip amazon-cloudwatch-agent
+
+# 2. Clone application repository
+APP_DIR="/opt/phishing-detector"
+git clone "${github_repo_url}" "$APP_DIR"
+
+# 3. Create virtual environment and install dependencies
+python3.11 -m venv "$APP_DIR/.venv"
+"$APP_DIR/.venv/bin/pip" install --upgrade pip
+"$APP_DIR/.venv/bin/pip" install --no-cache-dir -r "$APP_DIR/requirements.txt"
+
+# 4. Prepare application log directory
+mkdir -p /var/log/phishing-detector
+chmod 755 /var/log/phishing-detector
+
+# 5. Write secure environment file (permissions 600)
+cat <<EOF > /etc/phishing-detector.env
+DATABASE_URL=postgresql://${db_username}:${db_password}@${rds_address}:${rds_port}/${db_name}
+REDIS_URL=redis://${redis_endpoint}:${redis_port}/0
+LOG_FILE=/var/log/phishing-detector/app.log
+EOF
+chmod 600 /etc/phishing-detector.env
+
+# 6. Configure and start CloudWatch Agent (structured JSON logs + RAM/Disk metrics)
+cat <<'EOF' > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+{
+  "agent": {
+    "metrics_collection_interval": 60,
+    "run_as_user": "root"
+  },
+  "logs": {
+    "logs_collected": {
+      "files": {
+        "collect_list": [
+          {
+            "file_path": "/var/log/phishing-detector/app.log",
+            "log_group_name": "${log_group_name}",
+            "log_stream_name": "{instance_id}",
+            "retention_in_days": 7
+          }
+        ]
+      }
+    }
+  },
+  "metrics": {
+    "namespace": "CWAgent",
+    "append_dimensions": {
+      "InstanceId": "$${aws:InstanceId}"
+    },
+    "aggregation_dimensions": [["InstanceId"]],
+    "metrics_collected": {
+      "mem": {
+        "measurement": ["mem_used_percent"]
+      },
+      "disk": {
+        "measurement": ["disk_used_percent"],
+        "resources": ["/"]
+      }
+    }
+  }
+}
+EOF
+
+/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
+  -a fetch-config -m ec2 -s \
+  -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+
+# 7. Create systemd service for FastAPI (auto-start on boot & auto-restart on crash)
+cat <<EOF > /etc/systemd/system/phishing-detector.service
+[Unit]
+Description=Upwind Email Phishing Detector FastAPI Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/phishing-detector
+EnvironmentFile=/etc/phishing-detector.env
+ExecStart=/opt/phishing-detector/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now phishing-detector.service
